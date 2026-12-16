@@ -47,6 +47,7 @@
 #include "pc/network/socket/socket.h"
 #include "pc/network/network_player.h"
 #include "pc/update_checker.h"
+#include "pc/minimap_android.h"
 #include "pc/djui/djui.h"
 #include "pc/djui/djui_unicode.h"
 #include "pc/djui/djui_panel.h"
@@ -393,6 +394,7 @@ void produce_one_frame(void) {
     CTX_EXTENT(CTX_INTERP, patch_interpolations_before);
 
     CTX_EXTENT(CTX_GAME_LOOP, game_loop_one_iteration);
+    minimap_update();
 
     CTX_EXTENT(CTX_SMLUA, smlua_update);
 
