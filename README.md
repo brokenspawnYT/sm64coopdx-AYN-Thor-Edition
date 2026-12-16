@@ -11,6 +11,7 @@ Contains some code from:\
 [porcino/sm64-port-android](https://github.com/porcino/sm64-port-android) \
 [robertkirkman/sm64ex-coop](https://github.com/robertkirkman/sm64ex-coop)
 
+
 ## Initial Goal (Accomplished)
 Create a mod for the PC port where multiple people can play together online.
 
@@ -27,3 +28,5 @@ The wiki is made using GitHub's wiki feature, you can go to the wiki tab or clic
 
 ## Community
 We have an official Discord server open to the public [here](https://discord.gg/TJVKHS4).
+
+Forked From ManIsCat2's Android port
