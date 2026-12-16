@@ -41,7 +41,7 @@ public class sm64coopdxActivity extends SDLActivity
             p.show();
             minimapPresentation = p;
             minimapDisplayId = target.getDisplayId();
-        } catch (WindowManager.InvalidDisplayException | SecurityException 
+        } catch (WindowManager.InvalidDisplayException | SecurityException e) {
 
             minimapPresentation = null;
             minimapDisplayId = -1;
