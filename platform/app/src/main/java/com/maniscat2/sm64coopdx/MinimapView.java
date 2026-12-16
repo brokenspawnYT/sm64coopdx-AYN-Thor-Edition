@@ -1,217 +1,136 @@
-#ifdef __ANDROID__
+package com.maniscat2.sm64coopdx;
 
-#include <jni.h>
-#include <math.h>
-#include <string.h>
-#include <pthread.h>
-#include <stdint.h>
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.View;
 
-#include "types.h"
-#include "surface_terrains.h"
-#include "engine/surface_load.h"
-#include "game/area.h"
-#include "game/level_update.h"
-#include "pc/network/network_player.h"
-#include "minimap_android.h"
 
-#define MM_SIZE 256
+public class MinimapView extends View {
+    private static final int MM_SIZE = 256;
+    private static final int MAX_PLAYERS = 16;
+    private static final int PLAYER_FLOATS = 5;
+    private static final long FRAME_MS = 33;
 
-static pthread_mutex_t sLock = PTHREAD_MUTEX_INITIALIZER;
+    public static native int nativeGetVersion();
+    public static native void nativeCopyBase(int[] pixels, float[] bounds);
+    public static native int nativeCopyPlayers(float[] out);
 
-static uint32_t sBase[MM_SIZE * MM_SIZE]; // ARGB, 0 = empty
-static float    sBounds[3];               // centerX, centerZ, halfSize (world units)
-static int      sVersion = 0;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final int[] pixels = new int[MM_SIZE * MM_SIZE];
+    private final float[] bounds = new float[3];
+    private final float[] players = new float[MAX_PLAYERS * PLAYER_FLOATS];
+    private final Bitmap bitmap = Bitmap.createBitmap(MM_SIZE, MM_SIZE, Bitmap.Config.ARGB_8888);
+    private final Paint bitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path arrow = new Path();
+    private final RectF dst = new RectF();
 
-// per player: active, x, z, yaw (radians), isLocal
-#define MM_PLAYER_FLOATS 5
-static float sPlayers[MAX_PLAYERS * MM_PLAYER_FLOATS];
-static int   sPlayerCount = 0;
+    private int version = -1;
+    private int playerCount = 0;
+    private boolean nativeReady = true;
+    private boolean running = false;
 
-static s16 sLastLevel = -1;
-static s16 sLastArea  = -1;
-static s32 sLastSurfaceCount = -1;
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            if (!running) return;
+            poll();
+            invalidate();
+            handler.postDelayed(this, FRAME_MS);
+        }
+    };
 
-static void mm_for_each_floor(void (*fn)(struct Surface *, void *), void *ctx) {
-    for (int z = 0; z < NUM_CELLS; z++) {
-        for (int x = 0; x < NUM_CELLS; x++) {
-            struct SurfaceNode *node = gStaticSurfacePartition[z][x][SPATIAL_PARTITION_FLOORS].next;
-            while (node != NULL) {
-                struct Surface *s = node->surface;
-                if (s != NULL
-                    && s->type != SURFACE_DEATH_PLANE
-                    && s->type != SURFACE_VERTICAL_WIND
-                    && s->normal.y > 0.01f) {
-                    fn(s, ctx);
-                }
-                node = node->next;
+    public MinimapView(Context context) {
+        super(context);
+        setBackgroundColor(Color.BLACK);
+        stroke.setStyle(Paint.Style.STROKE);
+        stroke.setColor(Color.BLACK);
+        stroke.setStrokeWidth(3f);
+        fill.setStyle(Paint.Style.FILL);
+    }
+
+    private void poll() {
+        if (!nativeReady) return;
+        try {
+            int v = nativeGetVersion();
+            if (v != version) {
+                nativeCopyBase(pixels, bounds);
+                bitmap.setPixels(pixels, 0, MM_SIZE, 0, 0, MM_SIZE, MM_SIZE);
+                version = v;
+            }
+            playerCount = nativeCopyPlayers(players);
+        } catch (UnsatisfiedLinkError e) {
+            
+            nativeReady = false;
+        }
+    }
+
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        running = true;
+        handler.post(tick);
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        running = false;
+        handler.removeCallbacks(tick);
+        super.onDetachedFromWindow();
+    }
+
+    private static int playerColor(int index, boolean local) {
+        if (local) return Color.WHITE;
+        float[] hsv = { (index * 47f + 20f) % 360f, 0.85f, 1f };
+        return Color.HSVToColor(hsv);
+    }
+
+    @Override protected void onDraw(Canvas canvas) {
+        super.onDraw(canvas);
+        if (version < 0) return;
+
+        
+        float side = Math.min(getWidth(), getHeight());
+        float left = (getWidth() - side) / 2f;
+        float top = (getHeight() - side) / 2f;
+        dst.set(left, top, left + side, top + side);
+        canvas.drawBitmap(bitmap, null, dst, bitmapPaint);
+
+        float cx = bounds[0], cz = bounds[1], half = bounds[2];
+        if (half <= 0f) return;
+        float unit = side / (2f * half);
+        float r = Math.max(side / 40f, 8f);
+
+        
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < playerCount; i++) {
+                int o = i * PLAYER_FLOATS;
+                boolean local = players[o + 4] > 0.5f;
+                if ((pass == 1) != local) continue;
+                int idx = (int) players[o];
+                float x = left + (players[o + 1] - (cx - half)) * unit;
+                float y = top + (players[o + 2] - (cz - half)) * unit;
+                float yaw = players[o + 3];
+                // SM64 yaw 0 faces +Z, positive yaw turns toward +X.
+                float dx = (float) Math.sin(yaw), dy = (float) Math.cos(yaw);
+                float px = -dy, py = dx; // perpendicular
+
+                arrow.reset();
+                arrow.moveTo(x + dx * r * 1.4f, y + dy * r * 1.4f);
+                arrow.lineTo(x - dx * r + px * r * 0.9f, y - dy * r + py * r * 0.9f);
+                arrow.lineTo(x - dx * r * 0.4f, y - dy * r * 0.4f);
+                arrow.lineTo(x - dx * r - px * r * 0.9f, y - dy * r - py * r * 0.9f);
+                arrow.close();
+
+                fill.setColor(playerColor(idx, local));
+                canvas.drawPath(arrow, fill);
+                canvas.drawPath(arrow, stroke);
             }
         }
     }
 }
-
-struct MmExtent { float minX, maxX, minZ, maxZ, minY, maxY; int any; };
-
-static void mm_extent_cb(struct Surface *s, void *ctx) {
-    struct MmExtent *e = (struct MmExtent *)ctx;
-    s16 *v[3] = { s->vertex1, s->vertex2, s->vertex3 };
-    for (int i = 0; i < 3; i++) {
-        float x = v[i][0], y = v[i][1], z = v[i][2];
-        if (!e->any) { e->minX = e->maxX = x; e->minZ = e->maxZ = z; e->minY = e->maxY = y; e->any = 1; continue; }
-        if (x < e->minX) e->minX = x;
-        if (x > e->maxX) e->maxX = x;
-        if (z < e->minZ) e->minZ = z;
-        if (z > e->maxZ) e->maxZ = z;
-        if (y < e->minY) e->minY = y;
-        if (y > e->maxY) e->maxY = y;
-    }
-}
-
-struct MmRaster { float left, top, scale; float minY, rangeY; uint32_t *px; };
-
-static uint32_t mm_shade(const struct MmRaster *r, const struct Surface *s, float y) {
-    float t = (r->rangeY > 1.0f) ? (y - r->minY) / r->rangeY : 0.5f;
-    if (t < 0.f) t = 0.f;
-    if (t > 1.f) t = 1.f;
-    // base: dark blue-grey (low) to light grey-green (high)
-    float rC = 50.f + 150.f * t, gC = 70.f + 150.f * t, bC = 95.f + 110.f * t;
-    // steep slopes slightly darker
-    float slope = s->normal.y; // 1 = flat
-    float k = 0.55f + 0.45f * slope;
-    rC *= k; gC *= k; bC *= k;
-    if (s->type == SURFACE_BURNING) { rC = 220.f; gC = 70.f; bC = 30.f; }
-    return 0xFF000000u | ((uint32_t)rC << 16) | ((uint32_t)gC << 8) | (uint32_t)bC;
-}
-
-static void mm_raster_cb(struct Surface *s, void *ctx) {
-    struct MmRaster *r = (struct MmRaster *)ctx;
-    float ax = (s->vertex1[0] - r->left) * r->scale, ay = (s->vertex1[2] - r->top) * r->scale;
-    float bx = (s->vertex2[0] - r->left) * r->scale, by = (s->vertex2[2] - r->top) * r->scale;
-    float cx = (s->vertex3[0] - r->left) * r->scale, cy = (s->vertex3[2] - r->top) * r->scale;
-
-    float minX = fminf(ax, fminf(bx, cx)), maxX = fmaxf(ax, fmaxf(bx, cx));
-    float minY = fminf(ay, fminf(by, cy)), maxY = fmaxf(ay, fmaxf(by, cy));
-    int x0 = (int)floorf(minX), x1 = (int)ceilf(maxX);
-    int y0 = (int)floorf(minY), y1 = (int)ceilf(maxY);
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > MM_SIZE - 1) x1 = MM_SIZE - 1;
-    if (y1 > MM_SIZE - 1) y1 = MM_SIZE - 1;
-
-    float den = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
-    float avgY = (s->vertex1[1] + s->vertex2[1] + s->vertex3[1]) / 3.0f;
-    uint32_t col = mm_shade(r, s, avgY);
-
-    for (int py = y0; py <= y1; py++) {
-        for (int px = x0; px <= x1; px++) {
-            float fx = px + 0.5f, fy = py + 0.5f;
-            int inside;
-            if (fabsf(den) < 1e-6f) {
-                inside = 1; // degenerate (thin) triangle: still mark its bbox pixels
-            } else {
-                float w1 = ((by - cy) * (fx - cx) + (cx - bx) * (fy - cy)) / den;
-                float w2 = ((cy - ay) * (fx - cx) + (ax - cx) * (fy - cy)) / den;
-                float w3 = 1.0f - w1 - w2;
-                inside = (w1 >= -0.05f && w2 >= -0.05f && w3 >= -0.05f);
-            }
-            if (!inside) continue;
-            uint32_t *dst = &r->px[py * MM_SIZE + px];
-            // higher floors win when overlapping; store height in nothing, so
-            // approximate by only overwriting empty pixels or brighter ones
-            if (*dst == 0 || ((col & 0xFF) > (*dst & 0xFF))) *dst = col;
-        }
-    }
-}
-
-static void mm_rebuild_base(void) {
-    struct MmExtent e = { 0 };
-    mm_for_each_floor(mm_extent_cb, &e);
-
-    uint32_t tmp[MM_SIZE * MM_SIZE];
-    memset(tmp, 0, sizeof(tmp));
-    float bounds[3] = { 0.f, 0.f, 8192.f };
-
-    if (e.any) {
-        float cx = (e.minX + e.maxX) * 0.5f;
-        float cz = (e.minZ + e.maxZ) * 0.5f;
-        float half = fmaxf(e.maxX - e.minX, e.maxZ - e.minZ) * 0.5f * 1.05f;
-        if (half < 512.f) half = 512.f;
-        bounds[0] = cx; bounds[1] = cz; bounds[2] = half;
-
-        struct MmRaster r;
-        r.left = cx - half;
-        r.top = cz - half;
-        r.scale = (float)MM_SIZE / (2.0f * half);
-        r.minY = e.minY;
-        r.rangeY = e.maxY - e.minY;
-        r.px = tmp;
-        mm_for_each_floor(mm_raster_cb, &r);
-    }
-
-    pthread_mutex_lock(&sLock);
-    memcpy(sBase, tmp, sizeof(sBase));
-    memcpy(sBounds, bounds, sizeof(sBounds));
-    sVersion++;
-    pthread_mutex_unlock(&sLock);
-}
-
-void minimap_update(void) {
-    s32 surfaceCount = gNumStaticSurfaces + gNumSOCSurfaces;
-    if (gCurrLevelNum != sLastLevel || gCurrAreaIndex != sLastArea || surfaceCount != sLastSurfaceCount) {
-        sLastLevel = gCurrLevelNum;
-        sLastArea = gCurrAreaIndex;
-        sLastSurfaceCount = surfaceCount;
-        mm_rebuild_base();
-    }
-
-    float tmp[MAX_PLAYERS * MM_PLAYER_FLOATS];
-    int count = 0;
-    int localIdx = (gNetworkPlayerLocal != NULL) ? gNetworkPlayerLocal->localIndex : 0;
-
-    for (int i = 0; i < MAX_PLAYERS; i++) {
-        struct NetworkPlayer *np = &gNetworkPlayers[i];
-        struct MarioState *m = &gMarioStates[i];
-        if (!np->connected || m->marioObj == NULL) continue;
-        if (np->currLevelNum != gCurrLevelNum || np->currAreaIndex != gCurrAreaIndex) continue;
-
-        float *o = &tmp[count * MM_PLAYER_FLOATS];
-        o[0] = (float)i;
-        o[1] = m->pos[0];
-        o[2] = m->pos[2];
-        o[3] = (float)m->faceAngle[1] * (3.14159265f / 32768.0f);
-        o[4] = (i == localIdx) ? 1.0f : 0.0f;
-        count++;
-    }
-
-    pthread_mutex_lock(&sLock);
-    memcpy(sPlayers, tmp, sizeof(float) * count * MM_PLAYER_FLOATS);
-    sPlayerCount = count;
-    pthread_mutex_unlock(&sLock);
-}
-
-// ---------------------------------------------------------------- JNI
-
-JNIEXPORT jint JNICALL Java_com_maniscat2_sm64coopdx_MinimapView_nativeGetVersion(JNIEnv *env, jclass cls) {
-    pthread_mutex_lock(&sLock);
-    int v = sVersion;
-    pthread_mutex_unlock(&sLock);
-    return v;
-}
-
-// pixels: int[256*256], bounds: float[3]
-JNIEXPORT void JNICALL Java_com_maniscat2_sm64coopdx_MinimapView_nativeCopyBase(JNIEnv *env, jclass cls, jintArray pixels, jfloatArray bounds) {
-    pthread_mutex_lock(&sLock);
-    (*env)->SetIntArrayRegion(env, pixels, 0, MM_SIZE * MM_SIZE, (const jint *)sBase);
-    (*env)->SetFloatArrayRegion(env, bounds, 0, 3, sBounds);
-    pthread_mutex_unlock(&sLock);
-}
-
-// out: float[MAX_PLAYERS * 5]; returns number of players written
-JNIEXPORT jint JNICALL Java_com_maniscat2_sm64coopdx_MinimapView_nativeCopyPlayers(JNIEnv *env, jclass cls, jfloatArray out) {
-    pthread_mutex_lock(&sLock);
-    int n = sPlayerCount;
-    (*env)->SetFloatArrayRegion(env, out, 0, n * MM_PLAYER_FLOATS, sPlayers);
-    pthread_mutex_unlock(&sLock);
-    return n;
-}
-
-#endif // __ANDROID__
